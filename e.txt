@@ -1,0 +1,572 @@
+import discord
+from discord.ext import commands
+from discord import app_commands
+import json
+import os
+import asyncio
+from datetime import datetime
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv()
+
+# Bot Configuration (secure with environment variables)
+TOKEN = os.getenv('DISCORD_TOKEN')
+GUILD_ID = int(os.getenv('GUILD_ID', '0'))
+WHITELISTED_ROLE_ID = int(os.getenv('WHITELISTED_ROLE_ID', '0'))
+
+# Data files
+SCRIPTS_FILE = "scripts.json"
+USERS_FILE = "users.json"
+
+class ScriptBot(commands.Bot):
+    def __init__(self):
+        intents = discord.Intents.default()
+        intents.message_content = True
+        intents.guilds = True
+        intents.members = True
+        
+        super().__init__(
+            command_prefix='!',
+            intents=intents,
+            activity=discord.Activity(type=discord.ActivityType.watching, name="for script requests")
+        )
+        
+        # Load data
+        self.scripts = self.load_scripts()
+        self.users = self.load_users()
+    
+    def load_scripts(self):
+        """Load scripts from JSON file"""
+        if os.path.exists(SCRIPTS_FILE):
+            with open(SCRIPTS_FILE, 'r') as f:
+                return json.load(f)
+        return {
+            "reach_system": {
+                "name": "Advanced Reach System",
+                "description": "Enhanced reach system for combat games",
+                "category": "Combat",
+                "content": "-- Advanced Reach System\nlocal reach = 50\n-- Your script content here"
+            },
+            "inf_stamina": {
+                "name": "Infinite Stamina",
+                "description": "Unlimited stamina for any game",
+                "category": "Player",
+                "content": "-- Infinite Stamina Script\n-- Your script content here"
+            },
+            "auto_block": {
+                "name": "Auto Block System",
+                "description": "Automatic blocking system",
+                "category": "Combat",
+                "content": "-- Auto Block System\n-- Your script content here"
+            }
+        }
+    
+    def load_users(self):
+        """Load user permissions from JSON file"""
+        if os.path.exists(USERS_FILE):
+            with open(USERS_FILE, 'r') as f:
+                return json.load(f)
+        return {
+            "whitelisted": [],
+            "blacklisted": []
+        }
+    
+    def save_scripts(self):
+        """Save scripts to JSON file"""
+        with open(SCRIPTS_FILE, 'w') as f:
+            json.dump(self.scripts, f, indent=2)
+    
+    def save_users(self):
+        """Save user permissions to JSON file"""
+        with open(USERS_FILE, 'w') as f:
+            json.dump(self.users, f, indent=2)
+    
+    def has_manage_permission(self, interaction: discord.Interaction):
+        """Check if user has permission to manage whitelist/blacklist"""
+        return any(role.id == WHITELISTED_ROLE_ID for role in interaction.user.roles)
+    
+    def is_user_allowed(self, user_id: int):
+        """Check if user is allowed to access scripts"""
+        user_id_str = str(user_id)
+        if user_id_str in self.users["blacklisted"]:
+            return False
+        return user_id_str in self.users["whitelisted"]
+
+bot = ScriptBot()
+
+@bot.event
+async def on_ready():
+    print(f'{bot.user} has connected to Discord!')
+    try:
+        synced = await bot.tree.sync(guild=discord.Object(id=GUILD_ID))
+        print(f"Synced {len(synced)} command(s)")
+    except Exception as e:
+        print(f"Failed to sync commands: {e}")
+
+# Script Panel View
+class ScriptPanelView(discord.ui.View):
+    def __init__(self, bot_instance):
+        super().__init__(timeout=300)
+        self.bot = bot_instance
+    
+    @discord.ui.select(
+        placeholder="🔧 Choose a script category...",
+        options=[
+            discord.SelectOption(label="Combat Scripts", value="Combat", emoji="⚔️"),
+            discord.SelectOption(label="Player Scripts", value="Player", emoji="👤"),
+            discord.SelectOption(label="Utility Scripts", value="Utility", emoji="🛠️"),
+            discord.SelectOption(label="All Scripts", value="All", emoji="📜")
+        ]
+    )
+    async def category_select(self, interaction: discord.Interaction, select: discord.ui.Select):
+        if not self.bot.is_user_allowed(interaction.user.id):
+            embed = discord.Embed(
+                title="❌ Access Denied",
+                description="You are not whitelisted to access scripts.",
+                color=discord.Color.red()
+            )
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
+        
+        category = select.values[0]
+        scripts = self.bot.scripts
+        
+        if category != "All":
+            filtered_scripts = {k: v for k, v in scripts.items() if v.get("category", "Utility") == category}
+        else:
+            filtered_scripts = scripts
+        
+        if not filtered_scripts:
+            embed = discord.Embed(
+                title="📭 No Scripts Found",
+                description=f"No scripts found in category: {category}",
+                color=discord.Color.orange()
+            )
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
+        
+        # Create script selection view
+        script_view = ScriptSelectionView(self.bot, filtered_scripts)
+        
+        embed = discord.Embed(
+            title=f"📜 {category} Scripts",
+            description="Select a script to get the code:",
+            color=discord.Color.blue()
+        )
+        
+        for script_id, script_data in filtered_scripts.items():
+            embed.add_field(
+                name=f"🔹 {script_data['name']}",
+                value=script_data['description'],
+                inline=False
+            )
+        
+        await interaction.response.send_message(embed=embed, view=script_view, ephemeral=True)
+
+class ScriptSelectionView(discord.ui.View):
+    def __init__(self, bot_instance, scripts):
+        super().__init__(timeout=300)
+        self.bot = bot_instance
+        self.scripts = scripts
+        
+        # Add script selection dropdown
+        options = []
+        for script_id, script_data in scripts.items():
+            options.append(
+                discord.SelectOption(
+                    label=script_data['name'][:100],  # Discord limit
+                    value=script_id,
+                    description=script_data['description'][:100]
+                )
+            )
+        
+        if options:
+            self.add_item(ScriptDropdown(bot_instance, options))
+
+class ScriptDropdown(discord.ui.Select):
+    def __init__(self, bot_instance, options):
+        self.bot = bot_instance
+        super().__init__(placeholder="Select a script to download...", options=options)
+    
+    async def callback(self, interaction: discord.Interaction):
+        script_id = self.values[0]
+        script_data = self.bot.scripts.get(script_id)
+        
+        if not script_data:
+            await interaction.response.send_message("❌ Script not found!", ephemeral=True)
+            return
+        
+        # Create file with script content
+        file_content = f"-- {script_data['name']}\n-- {script_data['description']}\n-- Generated on {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n{script_data['content']}"
+        
+        # Send as file
+        file = discord.File(
+            fp=discord.utils.Byt  esIO(file_content.encode()),
+            filename=f"{script_id}.lua"
+        )
+        
+        embed = discord.Embed(
+            title="✅ Script Downloaded",
+            description=f"**{script_data['name']}**\n{script_data['description']}",
+            color=discord.Color.green(),
+            timestamp=datetime.now()
+        )
+        embed.set_footer(text=f"Requested by {interaction.user.display_name}")
+        
+        await interaction.response.send_message(embed=embed, file=file, ephemeral=True)
+
+# Slash Commands
+@bot.tree.command(name="scripts", description="Open the script panel", guild=discord.Object(id=GUILD_ID))
+async def scripts_panel(interaction: discord.Interaction):
+    """Main command to open script panel"""
+    if not bot.is_user_allowed(interaction.user.id):
+        embed = discord.Embed(
+            title="❌ Access Denied",
+            description="You are not whitelisted to access scripts.\nContact an administrator to get access.",
+            color=discord.Color.red()
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+        return
+    
+    embed = discord.Embed(
+        title="🎮 Script Panel",
+        description="Welcome to the script panel! Choose a category to browse available scripts.",
+        color=discord.Color.blue()
+    )
+    embed.add_field(
+        name="📋 Instructions",
+        value="1. Select a category from the dropdown\n2. Choose your desired script\n3. Download and enjoy!",
+        inline=False
+    )
+    embed.set_footer(text="Only whitelisted users can access scripts")
+    
+    view = ScriptPanelView(bot)
+    await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+
+@bot.tree.command(name="whitelist", description="Add a user to whitelist", guild=discord.Object(id=GUILD_ID))
+@app_commands.describe(user="User to whitelist")
+async def whitelist_user(interaction: discord.Interaction, user: discord.Member):
+    """Whitelist a user"""
+    if not bot.has_manage_permission(interaction):
+        embed = discord.Embed(
+            title="❌ Permission Denied",
+            description="You don't have permission to manage the whitelist.",
+            color=discord.Color.red()
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+        return
+    
+    user_id = str(user.id)
+    
+    # Remove from blacklist if exists
+    if user_id in bot.users["blacklisted"]:
+        bot.users["blacklisted"].remove(user_id)
+    
+    # Add to whitelist
+    if user_id not in bot.users["whitelisted"]:
+        bot.users["whitelisted"].append(user_id)
+        bot.save_users()
+        
+        embed = discord.Embed(
+            title="✅ User Whitelisted",
+            description=f"{user.mention} has been added to the whitelist.",
+            color=discord.Color.green()
+        )
+    else:
+        embed = discord.Embed(
+            title="ℹ️ Already Whitelisted",
+            description=f"{user.mention} is already whitelisted.",
+            color=discord.Color.blue()
+        )
+    
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+@bot.tree.command(name="blacklist", description="Add a user to blacklist", guild=discord.Object(id=GUILD_ID))
+@app_commands.describe(user="User to blacklist")
+async def blacklist_user(interaction: discord.Interaction, user: discord.Member):
+    """Blacklist a user"""
+    if not bot.has_manage_permission(interaction):
+        embed = discord.Embed(
+            title="❌ Permission Denied",
+            description="You don't have permission to manage the blacklist.",
+            color=discord.Color.red()
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+        return
+    
+    user_id = str(user.id)
+    
+    # Remove from whitelist if exists
+    if user_id in bot.users["whitelisted"]:
+        bot.users["whitelisted"].remove(user_id)
+    
+    # Add to blacklist
+    if user_id not in bot.users["blacklisted"]:
+        bot.users["blacklisted"].append(user_id)
+        bot.save_users()
+        
+        embed = discord.Embed(
+            title="🚫 User Blacklisted",
+            description=f"{user.mention} has been added to the blacklist.",
+            color=discord.Color.red()
+        )
+    else:
+        embed = discord.Embed(
+            title="ℹ️ Already Blacklisted",
+            description=f"{user.mention} is already blacklisted.",
+            color=discord.Color.orange()
+        )
+    
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+@bot.tree.command(name="remove_whitelist", description="Remove a user from whitelist", guild=discord.Object(id=GUILD_ID))
+@app_commands.describe(user="User to remove from whitelist")
+async def remove_whitelist(interaction: discord.Interaction, user: discord.Member):
+    """Remove user from whitelist"""
+    if not bot.has_manage_permission(interaction):
+        embed = discord.Embed(
+            title="❌ Permission Denied",
+            description="You don't have permission to manage the whitelist.",
+            color=discord.Color.red()
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+        return
+    
+    user_id = str(user.id)
+    
+    if user_id in bot.users["whitelisted"]:
+        bot.users["whitelisted"].remove(user_id)
+        bot.save_users()
+        
+        embed = discord.Embed(
+            title="✅ Removed from Whitelist",
+            description=f"{user.mention} has been removed from the whitelist.",
+            color=discord.Color.green()
+        )
+    else:
+        embed = discord.Embed(
+            title="ℹ️ Not Whitelisted",
+            description=f"{user.mention} is not in the whitelist.",
+            color=discord.Color.blue()
+        )
+    
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+@bot.tree.command(name="remove_blacklist", description="Remove a user from blacklist", guild=discord.Object(id=GUILD_ID))
+@app_commands.describe(user="User to remove from blacklist")
+async def remove_blacklist(interaction: discord.Interaction, user: discord.Member):
+    """Remove user from blacklist"""
+    if not bot.has_manage_permission(interaction):
+        embed = discord.Embed(
+            title="❌ Permission Denied",
+            description="You don't have permission to manage the blacklist.",
+            color=discord.Color.red()
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+        return
+    
+    user_id = str(user.id)
+    
+    if user_id in bot.users["blacklisted"]:
+        bot.users["blacklisted"].remove(user_id)
+        bot.save_users()
+        
+        embed = discord.Embed(
+            title="✅ Removed from Blacklist",
+            description=f"{user.mention} has been removed from the blacklist.",
+            color=discord.Color.green()
+        )
+    else:
+        embed = discord.Embed(
+            title="ℹ️ Not Blacklisted",
+            description=f"{user.mention} is not in the blacklist.",
+            color=discord.Color.blue()
+        )
+    
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+@bot.tree.command(name="list_users", description="List whitelisted and blacklisted users", guild=discord.Object(id=GUILD_ID))
+async def list_users(interaction: discord.Interaction):
+    """List all whitelisted and blacklisted users"""
+    if not bot.has_manage_permission(interaction):
+        embed = discord.Embed(
+            title="❌ Permission Denied",
+            description="You don't have permission to view user lists.",
+            color=discord.Color.red()
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+        return
+    
+    embed = discord.Embed(
+        title="👥 User Management",
+        color=discord.Color.blue()
+    )
+    
+    # Whitelisted users
+    whitelisted = []
+    for user_id in bot.users["whitelisted"]:
+        try:
+            user = await bot.fetch_user(int(user_id))
+            whitelisted.append(f"• {user.display_name} ({user.id})")
+        except:
+            whitelisted.append(f"• Unknown User ({user_id})")
+    
+    # Blacklisted users
+    blacklisted = []
+    for user_id in bot.users["blacklisted"]:
+        try:
+            user = await bot.fetch_user(int(user_id))
+            blacklisted.append(f"• {user.display_name} ({user.id})")
+        except:
+            blacklisted.append(f"• Unknown User ({user_id})")
+    
+    whitelist_text = "\n".join(whitelisted) if whitelisted else "None"
+    blacklist_text = "\n".join(blacklisted) if blacklisted else "None"
+    
+    embed.add_field(
+        name=f"✅ Whitelisted Users ({len(whitelisted)})",
+        value=whitelist_text[:1024],  # Discord field limit
+        inline=False
+    )
+    embed.add_field(
+        name=f"🚫 Blacklisted Users ({len(blacklisted)})",
+        value=blacklist_text[:1024],  # Discord field limit
+        inline=False
+    )
+    
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+@bot.tree.command(name="add_script", description="Add a new script to the panel", guild=discord.Object(id=GUILD_ID))
+@app_commands.describe(
+    script_id="Unique ID for the script",
+    name="Display name of the script",
+    description="Description of what the script does",
+    category="Category (Combat, Player, Utility)",
+    content="The actual script content"
+)
+async def add_script(interaction: discord.Interaction, script_id: str, name: str, description: str, category: str, content: str):
+    """Add a new script to the panel"""
+    if not bot.has_manage_permission(interaction):
+        embed = discord.Embed(
+            title="❌ Permission Denied",
+            description="You don't have permission to add scripts.",
+            color=discord.Color.red()
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+        return
+    
+    bot.scripts[script_id] = {
+        "name": name,
+        "description": description,
+        "category": category,
+        "content": content
+    }
+    bot.save_scripts()
+    
+    embed = discord.Embed(
+        title="✅ Script Added",
+        description=f"Script '{name}' has been added to the panel.",
+        color=discord.Color.green()
+    )
+    embed.add_field(name="ID", value=script_id, inline=True)
+    embed.add_field(name="Category", value=category, inline=True)
+    
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+@bot.tree.command(name="help", description="Show bot commands and usage", guild=discord.Object(id=GUILD_ID))
+async def help_command(interaction: discord.Interaction):
+    """Show help information"""
+    embed = discord.Embed(
+        title="🤖 Script Bot Help",
+        description="Script distribution bot with role-based access control",
+        color=discord.Color.blue()
+    )
+    
+    embed.add_field(
+        name="📜 User Commands",
+        value="`/scripts` - Open the script panel",
+        inline=False
+    )
+    
+    if bot.has_manage_permission(interaction):
+        embed.add_field(
+            name="🔧 Admin Commands",
+            value=(
+                "`/whitelist <user>` - Add user to whitelist\n"
+                "`/blacklist <user>` - Add user to blacklist\n"
+                "`/remove_whitelist <user>` - Remove from whitelist\n"
+                "`/remove_blacklist <user>` - Remove from blacklist\n"
+                "`/list_users` - Show all whitelisted/blacklisted users\n"
+                "`/add_script` - Add new script to panel"
+            ),
+            inline=False
+        )
+    
+    embed.add_field(
+        name="ℹ️ How it works",
+        value=(
+            "• Only whitelisted users can access scripts\n"
+            "• Blacklisted users are denied access\n"
+            "• Only users with the admin role can manage lists\n"
+            "• Scripts are organized by categories"
+        ),
+        inline=False
+    )
+    
+    embed.set_footer(text="Contact an admin to get whitelisted")
+    
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+# Simple web server for hosting platforms
+from threading import Thread
+import socket
+
+def run_web_server():
+    """Simple web server to keep hosting platforms happy"""
+    try:
+        port = int(os.environ.get('PORT', 8080))
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(('0.0.0.0', port))
+        sock.listen(1)
+        print(f"Web server running on port {port}")
+        
+        while True:
+            conn, addr = sock.accept()
+            response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<h1>Discord Script Bot is Running!</h1>"
+            conn.send(response.encode())
+            conn.close()
+    except Exception as e:
+        print(f"Web server error: {e}")
+
+# Run the bot
+if __name__ == "__main__":
+    print("Starting Script Bot...")
+    
+    # Validate configuration
+    if not TOKEN:
+        print("❌ ERROR: DISCORD_TOKEN not found in environment variables!")
+        print("Please set up your .env file with the bot token.")
+        exit(1)
+    
+    if GUILD_ID == 0:
+        print("❌ ERROR: GUILD_ID not found in environment variables!")
+        exit(1)
+    
+    if WHITELISTED_ROLE_ID == 0:
+        print("❌ ERROR: WHITELISTED_ROLE_ID not found in environment variables!")
+        exit(1)
+    
+    # Start web server in a separate thread (for hosting platforms)
+    web_thread = Thread(target=run_web_server, daemon=True)
+    web_thread.start()
+    
+    print("✅ Configuration validated!")
+    print(f"🤖 Bot will serve guild: {GUILD_ID}")
+    print(f"🔐 Admin role ID: {WHITELISTED_ROLE_ID}")
+    
+    try:
+        bot.run(TOKEN)
+    except Exception as e:
+        print(f"❌ Error starting bot: {e}")
+        print("Make sure your bot token is correct!")
