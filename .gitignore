@@ -1,0 +1,41 @@
+# Environment variables (NEVER COMMIT THESE!)
+.env
+.env.local
+.env.production
+
+# Bot data files
+scripts.json
+users.json
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual environments
+venv/
+env/
+ENV/
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Temporary files
+*.tmp
+*.temp
+
+# Discord bot specific
+bot_data/
+backups/
